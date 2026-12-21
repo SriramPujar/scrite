@@ -1,0 +1,140 @@
+name: Build Scrite open-source edition for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/build-windows.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Windows x64 portable build
+    runs-on: windows-2022
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out Scrite with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Install Qt 6.11.3 (MSVC 2022 x64)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.11.3"
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: >-
+            qt5compat
+            qtimageformats
+            qtmultimedia
+            qtpdf
+            qtpositioning
+            qtwebchannel
+            qtwebengine
+          cache: true
+
+      - name: Configure CMake
+        shell: pwsh
+        run: |
+          cmake -S . -B build `
+            -G "Visual Studio 17 2022" `
+            -A x64 `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DSCRITE_PRODUCTION_BUILD=OFF `
+            -DSCRITE_WITH_CRASHPAD=OFF
+
+      - name: Build Scrite
+        shell: pwsh
+        run: cmake --build build --config Release --parallel
+
+      - name: Package portable Windows build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $exe = Get-ChildItem -Path "binary" -Recurse -Filter "Scrite.exe" |
+            Select-Object -First 1
+          if (-not $exe) {
+            throw "Scrite.exe was not found under binary/ after the build."
+          }
+
+          $dist = Join-Path $PWD "dist\Scrite-open-source-Windows-x64"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+
+          # Copy the executable and every DLL produced beside it
+          # (for example KF6SonnetCore and phtranslator, when present).
+          Copy-Item -Path (Join-Path $exe.DirectoryName "*") `
+            -Destination $dist -Recurse -Force
+
+          # KDE Sonnet plugins are produced under a kf6 folder in some
+          # configurations. Preserve that folder when it exists.
+          $kf6Candidates = @(
+            (Join-Path $PWD "binary\kf6"),
+            (Join-Path $PWD "binary\Release\kf6"),
+            (Join-Path $exe.DirectoryName "kf6")
+          )
+          foreach ($candidate in $kf6Candidates) {
+            if (Test-Path $candidate) {
+              Copy-Item -Path $candidate -Destination $dist -Recurse -Force
+              break
+            }
+          }
+
+          Copy-Item -Path "LICENSE.txt" -Destination $dist -Force
+          if (Test-Path "README.md") {
+            Copy-Item -Path "README.md" `
+              -Destination (Join-Path $dist "UPSTREAM-README.md") -Force
+          }
+
+          $qtBin = Split-Path $env:Qt6_DIR -Parent
+          $qtBin = Split-Path $qtBin -Parent
+          $qtBin = Join-Path $qtBin "bin"
+          $windeployqt = Join-Path $qtBin "windeployqt.exe"
+          if (-not (Test-Path $windeployqt)) {
+            $windeployqt = (Get-Command windeployqt.exe -ErrorAction Stop).Source
+          }
+
+          & $windeployqt `
+            --release `
+            --compiler-runtime `
+            --qmldir "apps\desktop\qml" `
+            --qmldir "apps\desktop" `
+            (Join-Path $dist "Scrite.exe")
+          if ($LASTEXITCODE -ne 0) {
+            throw "windeployqt failed with exit code $LASTEXITCODE."
+          }
+
+          @"
+          Scrite open-source edition (self-built)
+          ========================================
+
+          This portable build was compiled from the public GPLv3 source code at
+          https://github.com/teriflix/scrite
+
+          It is not an official IEDN Technologies binary and is not entitled to
+          official support. Production-only proprietary extensions, account
+          services, and subscription features may be absent.
+
+          Run Scrite.exe from this folder. Keep all DLLs and subfolders beside it.
+          "@ | Set-Content -Path (Join-Path $dist "README-FIRST.txt") -Encoding UTF8
+
+          $zip = Join-Path $PWD "Scrite-open-source-Windows-x64.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path $dist -DestinationPath $zip -CompressionLevel Optimal
+
+          Write-Host "Packaged: $zip"
+          Get-ChildItem $dist | Select-Object Name, Length
+
+      - name: Upload portable build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Scrite-open-source-Windows-x64
+          path: Scrite-open-source-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
