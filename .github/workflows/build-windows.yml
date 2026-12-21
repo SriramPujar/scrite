@@ -38,7 +38,10 @@ jobs:
             qtpositioning
             qtwebchannel
             qtwebengine
+            qtscxml
+            qttools
           cache: true
+          cache-key-prefix: install-qt-action-qtscxml
 
       - name: Bootstrap QuaZip vcpkg dependencies
         shell: pwsh
