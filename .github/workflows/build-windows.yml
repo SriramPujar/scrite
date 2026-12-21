@@ -39,7 +39,6 @@ jobs:
             qtwebchannel
             qtwebengine
             qtscxml
-            qttools
           cache: true
           cache-key-prefix: install-qt-action-qtscxml
 
