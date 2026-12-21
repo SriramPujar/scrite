@@ -40,6 +40,10 @@ jobs:
             qtwebengine
           cache: true
 
+      - name: Bootstrap QuaZip vcpkg dependencies
+        shell: pwsh
+        run: .\thirdparty\static\quazip\bootstrap-vcpkg.ps1
+
       - name: Configure CMake
         shell: pwsh
         run: |
