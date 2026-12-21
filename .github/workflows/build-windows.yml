@@ -13,7 +13,7 @@ jobs:
   build-windows:
     name: Windows x64 portable build
     runs-on: windows-2022
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     steps:
       - name: Check out Scrite with submodules
@@ -74,13 +74,9 @@ jobs:
           $dist = Join-Path $PWD "dist\Scrite-open-source-Windows-x64"
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
-          # Copy the executable and every DLL produced beside it
-          # (for example KF6SonnetCore and phtranslator, when present).
           Copy-Item -Path (Join-Path $exe.DirectoryName "*") `
             -Destination $dist -Recurse -Force
 
-          # KDE Sonnet plugins are produced under a kf6 folder in some
-          # configurations. Preserve that folder when it exists.
           $kf6Candidates = @(
             (Join-Path $PWD "binary\kf6"),
             (Join-Path $PWD "binary\Release\kf6"),
@@ -99,13 +95,19 @@ jobs:
               -Destination (Join-Path $dist "UPSTREAM-README.md") -Force
           }
 
-          $qtBin = Split-Path $env:Qt6_DIR -Parent
-          $qtBin = Split-Path $qtBin -Parent
-          $qtBin = Join-Path $qtBin "bin"
-          $windeployqt = Join-Path $qtBin "windeployqt.exe"
-          if (-not (Test-Path $windeployqt)) {
-            $windeployqt = (Get-Command windeployqt.exe -ErrorAction Stop).Source
+          $windeployqt = $null
+          if ($env:QT_ROOT_DIR) {
+            $candidate = Join-Path $env:QT_ROOT_DIR "bin\windeployqt.exe"
+            if (Test-Path $candidate) { $windeployqt = $candidate }
           }
+          if (-not $windeployqt) {
+            $cmd = Get-Command windeployqt.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $windeployqt = $cmd.Source }
+          }
+          if (-not $windeployqt) {
+            throw "windeployqt.exe was not found via QT_ROOT_DIR or PATH."
+          }
+          Write-Host "Using windeployqt: $windeployqt"
 
           & $windeployqt `
             --release `
