@@ -16,11 +16,28 @@ jobs:
     timeout-minutes: 180
 
     steps:
-      - name: Check out Scrite with submodules
+      - name: Check out Scrite
         uses: actions/checkout@v4
         with:
-          submodules: recursive
+          submodules: false
           fetch-depth: 1
+
+      - name: Fetch submodules (Sonnet via KDE GitHub mirror)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # invent.kde.org returns 403 to GitHub-hosted runners, so fetch
+          # the Sonnet submodule from KDE's GitHub mirror instead. The
+          # pinned submodule commit is unchanged.
+          (Get-Content ".gitmodules" -Raw) `
+            -replace "https://invent\.kde\.org/frameworks/sonnet\.git", `
+              "https://github.com/KDE/sonnet.git" |
+            Set-Content ".gitmodules" -NoNewline
+          git submodule sync --recursive
+          git -c protocol.version=2 submodule update --init --force --depth=1 --recursive
+          if ($LASTEXITCODE -ne 0) {
+            throw "Fetching submodules failed with exit code $LASTEXITCODE."
+          }
 
       - name: Install Qt 6.11.2 (MSVC 2022 x64)
         uses: jurplel/install-qt-action@v4
