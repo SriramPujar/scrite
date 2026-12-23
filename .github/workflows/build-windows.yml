@@ -179,8 +179,32 @@ jobs:
             throw "windeployqt failed with exit code $LASTEXITCODE."
           }
 
+          # windeployqt deploys the Qt Positioning NMEA plugin, which links
+          # Qt6SerialPort.dll. Bundle that DLL when the Qt install has it;
+          # otherwise drop the optional NMEA GPS plugin (unused by Scrite)
+          # so the package never ships a plugin with a missing dependency.
+          if (-not (Test-Path (Join-Path $dist "Qt6SerialPort.dll"))) {
+            $serialPort = $null
+            if ($env:QT_ROOT_DIR) {
+              $candidate = Join-Path $env:QT_ROOT_DIR "bin\Qt6SerialPort.dll"
+              if (Test-Path $candidate) { $serialPort = $candidate }
+            }
+            if ($serialPort) {
+              Copy-Item -Path $serialPort -Destination $dist -Force
+              Write-Host "Bundled Qt6SerialPort.dll for qtposition_nmea.dll."
+            } else {
+              $nmea = Join-Path $dist "position\qtposition_nmea.dll"
+              if (Test-Path $nmea) {
+                Remove-Item -Path $nmea -Force
+                Write-Host "Removed qtposition_nmea.dll: Qt6SerialPort.dll is not available."
+              }
+            }
+          }
+
           # Fail packaging if any required or linked DLL is missing, so a
           # broken package can never be uploaded as a success again.
+          # api-ms-win-*/ext-ms-* are Windows API-set DLLs resolved by the
+          # OS loader; they are not files in System32, so exempt them.
           foreach ($dll in @("KF6SonnetCore.dll", "zlib1.dll", "bz2.dll")) {
             if (-not (Test-Path (Join-Path $dist $dll))) {
               throw "Required DLL $dll is missing from the package."
@@ -209,14 +233,16 @@ jobs:
                     $besideFile = Test-Path (Join-Path $file.DirectoryName $dep)
                     $inSystem32 = Test-Path (Join-Path $env:SystemRoot "System32\$dep")
                     if (-not $rootDlls.ContainsKey($lower) -and
-                        -not $besideFile -and -not $inSystem32) {
+                        -not $besideFile -and -not $inSystem32 -and
+                        $lower -notlike "api-ms-win-*" -and
+                        $lower -notlike "ext-ms-*") {
                       $missing += "$($file.Name) -> $dep"
                     }
                   }
                 }
             }
           if ($missing.Count -gt 0) {
-            throw ("Missing DLL dependencies:`n" + ($missing | Sort-Object -Unique) -join "`n")
+            throw ("Missing DLL dependencies:`n" + (($missing | Sort-Object -Unique) -join "`n"))
           }
           Write-Host "Dependency check passed for all packaged binaries."
 
