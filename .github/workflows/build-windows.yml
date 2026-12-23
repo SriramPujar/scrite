@@ -46,6 +46,30 @@ jobs:
         shell: pwsh
         run: .\thirdparty\static\quazip\bootstrap-vcpkg.ps1
 
+      - name: Preflight packaging inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vcpkgBin = "thirdparty\static\quazip\vcpkg_installed\x64-windows\bin"
+          foreach ($dll in @("zlib1.dll", "bz2.dll")) {
+            if (-not (Test-Path (Join-Path $vcpkgBin $dll))) {
+              throw "$dll not found in $vcpkgBin after vcpkg bootstrap."
+            }
+          }
+          $windeployqt = $null
+          if ($env:QT_ROOT_DIR) {
+            $candidate = Join-Path $env:QT_ROOT_DIR "bin\windeployqt.exe"
+            if (Test-Path $candidate) { $windeployqt = $candidate }
+          }
+          if (-not $windeployqt) {
+            $cmd = Get-Command windeployqt.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $windeployqt = $cmd.Source }
+          }
+          if (-not $windeployqt) {
+            throw "windeployqt.exe not found via QT_ROOT_DIR or PATH."
+          }
+          Write-Host "Preflight OK: vcpkg runtime DLLs and $windeployqt present."
+
       - name: Configure CMake
         shell: pwsh
         run: |
@@ -89,6 +113,25 @@ jobs:
             }
           }
 
+          # KF6SonnetCore and friends are produced under the repo-root
+          # binary/ folder, not necessarily beside Scrite.exe. Bundle every
+          # non-plugin DLL from there into the package root.
+          if (Test-Path "binary") {
+            Get-ChildItem -Path "binary" -Recurse -Filter "*.dll" |
+              Where-Object { $_.FullName -notmatch "\\kf6\\" } |
+              ForEach-Object {
+                Copy-Item -Path $_.FullName -Destination $dist -Force
+              }
+          }
+
+          # vcpkg runtime dependencies (zlib1.dll, bz2.dll, ...) live in the
+          # QuaZip vcpkg install tree and must ship beside Scrite.exe.
+          $vcpkgBin = "thirdparty\static\quazip\vcpkg_installed\x64-windows\bin"
+          if (Test-Path $vcpkgBin) {
+            Copy-Item -Path (Join-Path $vcpkgBin "*.dll") `
+              -Destination $dist -Force
+          }
+
           Copy-Item -Path "LICENSE.txt" -Destination $dist -Force
           if (Test-Path "README.md") {
             Copy-Item -Path "README.md" `
@@ -118,6 +161,47 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "windeployqt failed with exit code $LASTEXITCODE."
           }
+
+          # Fail packaging if any required or linked DLL is missing, so a
+          # broken package can never be uploaded as a success again.
+          foreach ($dll in @("KF6SonnetCore.dll", "zlib1.dll", "bz2.dll")) {
+            if (-not (Test-Path (Join-Path $dist $dll))) {
+              throw "Required DLL $dll is missing from the package."
+            }
+          }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          $dumpbin = Get-ChildItem -Path (Join-Path $vsPath "VC\Tools\MSVC") `
+            -Recurse -Filter "dumpbin.exe" |
+            Where-Object { $_.FullName -match "Hostx64\\x64" } |
+            Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin.exe not found." }
+          $rootDlls = @{}
+          Get-ChildItem -Path $dist -Filter "*.dll" | ForEach-Object {
+            $rootDlls[$_.Name.ToLower()] = $true
+          }
+          $missing = @()
+          Get-ChildItem -Path $dist -Recurse -Include "*.exe", "*.dll" |
+            ForEach-Object {
+              $file = $_
+              & $dumpbin.FullName /dependents $file.FullName |
+                ForEach-Object {
+                  if ($_ -match "^\s+([A-Za-z0-9_\-\.]+\.dll)\s*$") {
+                    $dep = $Matches[1]
+                    $lower = $dep.ToLower()
+                    $besideFile = Test-Path (Join-Path $file.DirectoryName $dep)
+                    $inSystem32 = Test-Path (Join-Path $env:SystemRoot "System32\$dep")
+                    if (-not $rootDlls.ContainsKey($lower) -and
+                        -not $besideFile -and -not $inSystem32) {
+                      $missing += "$($file.Name) -> $dep"
+                    }
+                  }
+                }
+            }
+          if ($missing.Count -gt 0) {
+            throw ("Missing DLL dependencies:`n" + ($missing | Sort-Object -Unique) -join "`n")
+          }
+          Write-Host "Dependency check passed for all packaged binaries."
 
           @"
           Scrite open-source edition (self-built)
